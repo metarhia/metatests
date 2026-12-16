@@ -1,0 +1,23 @@
+{
+  "duration": 500,
+  "repetitions": 1,
+  "sampleInterval": 100,
+  "cooldown": 0,
+  "order": "grouped",
+  "seed": 1,
+  "mode": "throughput",
+  "concurrency": 1,
+  "warmup": {
+    "strategy": "fixed",
+    "minDuration": 50,
+    "maxDuration": 100,
+    "windowDuration": 50,
+    "stableWindows": 1,
+    "maxVariation": 1,
+    "maxSlope": 1
+  },
+  "metrics": {
+    "profile": "minimal"
+  },
+  "output": ".benchmarks"
+}
