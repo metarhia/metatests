@@ -28,4 +28,8 @@ module.exports = {
   async validate(result) {
     return result === 'a';
   },
+
+  teardown({ markerFile }) {
+    fs.rmSync(markerFile, { force: true });
+  },
 };

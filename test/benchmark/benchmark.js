@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -29,9 +28,9 @@ const {
   loadManifest,
   completedRunIds,
 } = require('../../lib/storage.js');
+const { fixturesDir, createTempDir } = require('./helpers.js');
 
-const fixturesDir = path.join(__dirname, 'fixtures');
-const outRoot = path.join(os.tmpdir(), `metatests-bench-tests-${process.pid}`);
+const outRoot = createTempDir();
 
 const shortConfig = (overrides = {}) =>
   loadBenchmarkConfig({

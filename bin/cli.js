@@ -6,7 +6,11 @@ const { spinalToCamel } = require('metautil');
 
 const { loadBenchmarkConfig, ConfigError } = require('../lib/config.js');
 const { loadSuite } = require('../lib/contract.js');
-const { runBenchmark, renderReport } = require('../lib/benchmark.js');
+const {
+  BenchmarkError,
+  runBenchmark,
+  renderReport,
+} = require('../lib/benchmark.js');
 
 const COMMANDS = new Set(['benchmark', 'report', 'help']);
 
@@ -33,7 +37,7 @@ Options:
   --output <dir>
   --metrics-profile <minimal|runtime|diagnostic>
   --report                         Write report.html
-  --resume                         Resume from --result-dir
+  --resume                         Resume --result-dir, saved settings
   --result-dir <dir>
   --compare-with <dir>
   -h, --help                       Show help`,
@@ -111,32 +115,20 @@ const parseArgv = (argv, schema) => {
         i += 1;
         continue;
       }
-      const collected = [];
-      if (inline !== undefined) {
-        collected.push(inline);
-      } else {
+      let value = inline;
+      if (value === undefined) {
         i += 1;
-        while (i < argv.length && !argv[i].startsWith('-')) {
-          collected.push(argv[i]);
-          i += 1;
-          if (!opt.multiple) break;
-        }
-        if (collected.length === 0) {
+        if (i >= argv.length || argv[i].startsWith('-')) {
           console.error(`Option --${raw} requires a value`);
           process.exit(1);
         }
+        value = argv[i];
       }
-      const cast = (v) => (opt.type === 'number' ? Number(v) : v);
-      if (opt.multiple) {
-        const prev = values[key] || [];
-        values[key] = [...prev, ...collected.map(cast)];
-      } else {
-        values[key] = cast(collected[0]);
-        if (collected.length > 1) {
-          positionals.push(...collected.slice(1));
-        }
-      }
-      if (inline !== undefined) i += 1;
+      if (opt.type === 'number') value = Number(value);
+      // Multiple values are passed by repeating the option
+      const previous = values[key] || [];
+      values[key] = opt.multiple ? [...previous, value] : value;
+      i += 1;
       continue;
     }
     if (token.startsWith('-') && token.length > 1 && !token.startsWith('--')) {
@@ -181,7 +173,6 @@ const parseArgv = (argv, schema) => {
 const benchmarkOptions = {
   command: 'benchmark',
   aliases: { c: 'config', h: 'help' },
-  defaults: { report: false, resume: false },
   options: {
     config: { type: 'string' },
     node: { type: 'string', multiple: true },
@@ -220,20 +211,19 @@ const reportOptions = {
 const runBenchmarkCommand = async (args) => {
   try {
     const suitePath = path.resolve(args.suite);
-    const config = loadBenchmarkConfig({
-      config: args.config,
-      args,
-      baseDir: args.config
-        ? path.dirname(path.resolve(args.config))
-        : path.dirname(suitePath),
-    });
+    const config = loadBenchmarkConfig({ config: args.config, args });
     const suite = loadSuite(suitePath);
-    console.log(
-      `Running isolated benchmark suite "${suite.name}" ` +
-        `(${config.nodes.length} runtime(s), ` +
-        `${config.repetitions} repetition(s), ` +
-        `duration ${config.duration}ms, order ${config.order})`,
-    );
+    if (config.resume) {
+      console.log(`Resuming benchmark suite "${suite.name}"`);
+      console.log(`Using settings saved in ${config.resultDir}`);
+    } else {
+      console.log(
+        `Running isolated benchmark suite "${suite.name}" ` +
+          `(${config.nodes.length} runtime(s), ` +
+          `${config.repetitions} repetition(s), ` +
+          `duration ${config.duration}ms, order ${config.order})`,
+      );
+    }
     const result = await runBenchmark({
       config,
       suite,
@@ -252,6 +242,8 @@ const runBenchmarkCommand = async (args) => {
   } catch (err) {
     if (err instanceof ConfigError) {
       console.error('Configuration error:', err.message);
+    } else if (err instanceof BenchmarkError) {
+      console.error('Benchmark error:', err.message);
     } else {
       console.error(err);
     }
