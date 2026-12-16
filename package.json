@@ -40,7 +40,7 @@
     "metatests.d.ts"
   ],
   "scripts": {
-    "test": "npm run lint && npm run types && node --test test/declarative.js test/benchmark/benchmark.js test/benchmark/cli.js test/benchmark/measurement.js test/benchmark/runner.js test/benchmark/statistics.js",
+    "test": "npm run lint && npm run types && node --test test/declarative.js test/benchmark/benchmark.js test/benchmark/cli.js test/benchmark/measurement.js test/benchmark/report.js test/benchmark/runner.js test/benchmark/statistics.js",
     "types": "tsc -p tsconfig.json",
     "lint": "eslint . && prettier --check \"**/*.js\" \"**/*.json\" \"**/*.md\" \"**/*.ts\"",
     "fix": "eslint . --fix && prettier --write \"**/*.js\" \"**/*.json\" \"**/*.md\" \"**/*.ts\""

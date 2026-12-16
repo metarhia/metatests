@@ -125,7 +125,8 @@ Custom metrics via `context.metrics.increment` / `add` / `observe` / `set`.
 ### Configuration
 
 JSON config (CLI flags override file values). Durations accept `500ms`, `10s`,
-`2m`, or integer milliseconds:
+`2m`, or integer milliseconds. Paths in a config file are relative to that
+file, paths in CLI flags are relative to the current directory:
 
 ```json
 {
@@ -163,19 +164,28 @@ JSON config (CLI flags override file values). Durations accept `500ms`, `10s`,
 | `--concurrency`     | Async concurrency                         |
 | `--metrics-profile` | `minimal`, `runtime`, or `diagnostic`     |
 | `--report`          | Write `report.html`                       |
-| `--resume`          | Resume with `--result-dir`                |
-| `--compare-with`    | Previous result directory                 |
+| `--result-dir`      | Exact directory for results               |
+| `--resume`          | Resume `--result-dir` with saved settings |
+| `--compare-with`    | Previous results, implies `--report`      |
 
-Worker flow: setup → warm-up → validate → measure → teardown. Warm-up is
-excluded from totals. Default measurement duration is 120s when unset.
+Worker flow: setup → validate → warm-up → measure → teardown. `run` is called
+twice before warm-up: to detect async operations and to get a result for
+`validate`. Warm-up is excluded from totals. Default measurement duration is 120s when unset.
 Workers never run in parallel; cooldown applies between entries.
 
 Results under `.benchmarks/<timestamp>/`: `manifest.json`, `summary.json`,
 `results.csv`, `runs/`, `logs/`, optional `report.html`. Interrupt with
-`SIGINT` and resume with `--resume --result-dir …`.
+`SIGINT` and resume with `--resume --result-dir …`: completed entries are
+skipped, the rest run with the settings saved in `manifest.json`. A directory
+with existing results is never overwritten by a new run.
 
 Metric profiles: `minimal` (time/ops/CPU/RSS), `runtime` (+ heap/GC/event
-loop), `diagnostic` (separate trace/profile runs only).
+loop), `diagnostic` (+ every GC event). Event loop delay is not available for
+synchronous `run`, because it blocks the event loop.
+
+In `latency` mode every operation is timed separately and percentiles are
+calculated from a uniform sample of up to 10000 operations. The timer itself
+takes tens of nanoseconds, so use `throughput` mode for very fast operations.
 
 Confidence intervals use bootstrap over process-level repetitions. With fewer
 than three repetitions, confidence is `insufficient`. Do not combine different
@@ -192,8 +202,8 @@ const result = await metatests.benchmark({
     duration: '500ms',
     repetitions: 1,
     node: [`current=${process.execPath}`],
-    report: true,
   },
+  report: false, // report.html is written by default
 });
 
 await metatests.renderReport(result.store.root);

@@ -210,6 +210,7 @@ export interface BenchmarkRunResult {
     durationNs: number;
     throughputOpsPerSec: number;
     meanLatencyNs?: number | null;
+    latencySamplesNs?: number[];
     windows?: Array<Record<string, number>>;
     batchSize?: number;
     concurrency?: number;
@@ -240,7 +241,13 @@ export interface BenchmarkOptions {
 
 export interface BenchmarkResult {
   status: string;
-  store: { root: string; reportPath: string; summaryPath: string };
+  store: {
+    root: string;
+    manifestPath: string;
+    summaryPath: string;
+    reportPath: string;
+    csvPath: string;
+  };
   manifest: Record<string, unknown>;
   summary: BenchmarkSummary;
   runs: BenchmarkRunResult[];
@@ -274,5 +281,10 @@ export declare function renderReport(
   runs: BenchmarkRunResult[];
 }>;
 
-export as namespace metatests;
+declare const metatests: {
+  case: typeof checkCase;
+  benchmark: typeof benchmark;
+  renderReport: typeof renderReport;
+};
+
 export default metatests;

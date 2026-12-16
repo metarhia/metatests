@@ -39,7 +39,7 @@ Options:
   --report                         Write report.html
   --resume                         Resume --result-dir, saved settings
   --result-dir <dir>
-  --compare-with <dir>
+  --compare-with <dir>             Previous results, implies --report
   -h, --help                       Show help`,
 
     report: `${bin} report [options] <result-directory>
@@ -227,7 +227,7 @@ const runBenchmarkCommand = async (args) => {
     const result = await runBenchmark({
       config,
       suite,
-      report: Boolean(args.report),
+      report: Boolean(args.report || args.compareWith),
       previous: args.compareWith || null,
     });
     console.log(

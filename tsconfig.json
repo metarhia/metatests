@@ -4,9 +4,10 @@
     "strict": true,
     "experimentalDecorators": true,
     "noEmit": true,
-    "baseUrl": ".",
-    "preserveWatchOutput": true,
-    "skipLibCheck": true
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "preserveWatchOutput": true
   },
-  "include": ["metatests.d.ts"]
+  "include": ["metatests.d.ts", "test/types.ts"]
 }

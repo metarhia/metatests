@@ -25,9 +25,14 @@ and this project adheres to
 ### Added
 
 - Isolated process-per-entry benchmark runner with warm-up, metric profiles,
-  HTML reports, resume, and bootstrap confidence intervals over repetitions.
+  HTML reports, resume, comparison with previous results, and bootstrap
+  confidence intervals over repetitions.
 - Example suites as CI fixtures under `test/benchmark/fixtures/examples/`
   (buffer, fs-read, object-vs-map, promise-vs-callback, queue).
+
+### Fixed
+
+- Margin of error uses t critical value for `n - 1` degrees of freedom.
 
 ### Removed
 
