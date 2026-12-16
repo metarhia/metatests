@@ -1,35 +1,16 @@
-import metatests from './metatests.js';
+import declarative from './lib/case.js';
+import { benchmark, renderReport } from './lib/benchmark.js';
 
-const {
+const caseTest = declarative.case;
+
+export default {
   case: caseTest,
-  DeclarativeTest,
-  equal,
-  strictEqual,
-  reporters,
-  runner,
-  speed,
-  measure,
-  convertToCsv,
-  ImperativeTest,
-  test,
-  testSync,
-  testAsync,
-} = metatests;
-
-export default metatests;
+  benchmark,
+  renderReport,
+};
 
 export {
   caseTest as case,
-  DeclarativeTest,
-  equal,
-  strictEqual,
-  reporters,
-  runner,
-  speed,
-  measure,
-  convertToCsv,
-  ImperativeTest,
-  test,
-  testSync,
-  testAsync,
+  benchmark,
+  renderReport,
 };

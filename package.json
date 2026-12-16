@@ -2,7 +2,7 @@
   "name": "metatests",
   "version": "0.9.3",
   "author": "Timur Shemsedinov <timur.shemsedinov@gmail.com>",
-  "description": "Simple to use test engine for Metarhia technology stack",
+  "description": "Declarative helpers and isolated benchmarks for Node.js test and assert",
   "license": "MIT",
   "readmeFilename": "README.md",
   "repository": {
@@ -10,12 +10,10 @@
     "url": "https://github.com/metarhia/metatests"
   },
   "keywords": [
-    "test",
+    "benchmark",
     "testing",
-    "unittesting",
-    "unit-testing",
-    "tdd",
-    "tap",
+    "node:test",
+    "assert",
     "metarhia"
   ],
   "bugs": {
@@ -24,6 +22,7 @@
   "main": "metatests.js",
   "exports": {
     ".": {
+      "types": "./metatests.d.ts",
       "require": "./metatests.js",
       "import": "./metatests.mjs"
     }
@@ -31,17 +30,17 @@
   "bin": {
     "metatests": "bin/cli.js"
   },
-  "types": "types/metatests.d.ts",
+  "types": "metatests.d.ts",
   "files": [
+    "AUTHORS",
     "bin/*.js",
     "lib/",
-    "benchmarks/compare.R",
-    "types/"
+    "metatests.js",
+    "metatests.mjs",
+    "metatests.d.ts"
   ],
   "scripts": {
-    "test": "npm run lint && npm run types && node bin/cli.js test --exclude test/fixtures",
-    "test:unit": "node test/unit",
-    "perf": "./bin/cli.js benchmarks",
+    "test": "npm run lint && npm run types && node --test test/*.js test/benchmark/benchmark.js",
     "types": "tsc -p tsconfig.json",
     "lint": "eslint . && prettier --check \"**/*.js\" \"**/*.json\" \"**/*.md\" \"**/*.ts\"",
     "fix": "eslint . --fix && prettier --write \"**/*.js\" \"**/*.json\" \"**/*.md\" \"**/*.ts\""
@@ -49,17 +48,14 @@
   "engines": {
     "node": ">=18"
   },
-  "dependencies": {
-    "@metarhia/common": "^2.2.2",
-    "tap-mocha-reporter": "^5.0.3",
-    "tap-yaml": "^1.0.2",
-    "yargs": "^17.7.2"
-  },
   "devDependencies": {
     "@types/node": "^22.15.21",
     "eslint": "^9.27.0",
     "eslint-config-metarhia": "^9.1.5",
     "prettier": "^3.5.3",
     "typescript": "^5.8.3"
+  },
+  "dependencies": {
+    "metautil": "^5.5.2"
   }
 }

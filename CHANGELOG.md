@@ -8,6 +8,40 @@ and this project adheres to
 
 ## [Unreleased][unreleased]
 
+### Changed
+
+- **BREAKING**: `metatests` is no longer a standalone test framework/runner.
+  Use Node.js `node:test` and `node:assert` for unit tests. This package now
+  provides complementary helpers only: declarative cases (`case`) and
+  isolated cross-version benchmarks (`benchmark`, `renderReport`).
+- Public package surface is limited to those three exports; CLI commands are
+  `benchmark` and `report`.
+- Engines remain Node.js `>=18` (aligned with CI).
+- Flatten `lib/` layout (no nested `benchmark/` / `metrics/` folders, no
+  `index.js` barrels). Prefer `metautil` helpers (`delay`, `shuffle`,
+  `spinalToCamel`, `duration`, `Error`) where they fit. Benchmark runner
+  lives in `lib/benchmark.js` (formerly split as `orchestrator.js`).
+
+### Added
+
+- Isolated process-per-entry benchmark runner with warm-up, metric profiles,
+  HTML reports, resume, and bootstrap confidence intervals over repetitions.
+- Example suites as CI fixtures under `test/benchmark/fixtures/examples/`
+  (buffer, fs-read, object-vs-map, promise-vs-callback, queue).
+
+### Removed
+
+- Custom test runner (`runner`), reporters (`TapReporter`, `ConciseReporter`),
+  and imperative test API (`test`, `testSync`, `testAsync`, `ImperativeTest`).
+- Declarative helper alias `runCases` (use `case` instead).
+- Custom deep-equality helpers that duplicated `assert.deepEqual` /
+  `assert.deepStrictEqual`.
+- CLI default test-running mode; CLI is limited to `benchmark` and `report`.
+- Legacy in-process microbenchmarks (`speed`, `measure`, `convertToCsv`) and
+  the R-based compare workflow (`compare.R`, `measure --old/--new`).
+- Custom matchers (`contains`, `containsGreedy`, `errorCompare`,
+  `sameTopology`); use `node:assert` instead.
+
 ## [0.9.3][] - 2025-12-22
 
 - Add node.js 25 to CI

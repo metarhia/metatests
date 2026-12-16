@@ -1,480 +1,326 @@
 #!/usr/bin/env node
 'use strict';
 
-const yargs = require('yargs');
-const common = require('@metarhia/common');
-const yaml = require('tap-yaml');
-const path = require('path');
-const fs = require('fs');
-const util = require('util');
-const { spawn } = require('child_process');
+const path = require('node:path');
+const { spinalToCamel } = require('metautil');
 
-const metatests = require('..');
-const {
-  resultToCsv,
-  makeTotalResults,
-  aggregateResults,
-} = require('../lib/speed');
-const { roundTo } = require('../lib/utils');
+const { loadBenchmarkConfig, ConfigError } = require('../lib/config.js');
+const { loadSuite } = require('../lib/contract.js');
+const { runBenchmark, renderReport } = require('../lib/benchmark.js');
 
-const COMPARE_R_PATH = path.join(__dirname, '..', 'benchmarks', 'compare.R');
+const COMMANDS = new Set(['benchmark', 'report', 'help']);
 
-const NS_PER_SEC = 1e9;
+const usage = (command) => {
+  const bin = path.basename(process.argv[1] || 'metatests');
+  const sections = {
+    benchmark: `${bin} benchmark [options] <suite>
 
-const DEFAULT_EXIT_TIMEOUT = 5;
-const runner = metatests.runner.instance;
+Options:
+  -c, --config <file>              JSON config file
+  --node <name=path>               Runtime (repeatable)
+  --duration <dur>                 Measurement duration (e.g. 500ms, 2m)
+  --warmup-min <dur>               Min warm-up
+  --warmup-max <dur>               Max warm-up
+  --warmup-strategy <fixed|stable>
+  --repetitions <n>                Process repetitions
+  --sample-interval <dur>          Metric sample interval
+  --cooldown <dur>                 Cooldown between workers
+  --order <grouped|round-robin|randomized>
+  --seed <n>                       Randomized order seed
+  --mode <throughput|latency>
+  --concurrency <n>
+  --timeout <dur>
+  --output <dir>
+  --metrics-profile <minimal|runtime|diagnostic>
+  --report                         Write report.html
+  --resume                         Resume from --result-dir
+  --result-dir <dir>
+  --compare-with <dir>
+  -h, --help                       Show help`,
 
-const [semverMajor, semverMinor] = process.version
-  .slice(1)
-  .split('.')
-  .map(Number);
-const supportsESM =
-  (semverMajor === 12 && semverMinor >= 17) ||
-  (semverMajor === 13 && semverMinor >= 2) ||
-  semverMajor >= 14;
+    report: `${bin} report [options] <result-directory>
 
-const logLevels = {
-  quiet: 0,
-  default: 1,
-  error: 1,
-  warn: 2,
-  info: 3,
-  debug: 4,
-};
+Options:
+  --output <file>       Optional HTML output path
+  --compare-with <dir>  Previous result directory
+  -h, --help            Show help`,
+  };
 
-const isLogAtLeast = (level1, level2 = 'default') =>
-  logLevels[level1] >= logLevels[level2];
-
-const printIfLog = (config, log, ...msg) => {
-  if (isLogAtLeast(config.logLevel, log)) {
-    runner.reporter.log(...msg);
+  if (command && sections[command]) {
+    console.log(sections[command]);
+    return;
   }
+  console.log(`Usage:
+  ${bin} <command> [options]
+
+Commands:
+  benchmark <suite>         Isolated cross-version benchmarks
+  report <result-directory> Render HTML report
+
+Use node:test / node:assert for unit tests.
+Use "${bin} help <command>" for command options.`);
 };
 
-const printIfLogComment = (config, log, ...msg) => {
-  if (isLogAtLeast(config.logLevel, log)) {
-    runner.reporter.logComment(...msg);
+const parseArgv = (argv, schema) => {
+  const values = {};
+  const positionals = [];
+  const aliases = schema.aliases || {};
+  const options = schema.options || {};
+  const defaults = schema.defaults || {};
+
+  for (const [key, def] of Object.entries(defaults)) {
+    values[key] = def;
   }
-};
 
-const merge = (arr1 = [], arr2 = []) => common.merge(arr1, arr2);
+  const resolveKey = (raw) => {
+    const name = aliases[raw] || raw;
+    return spinalToCamel(name);
+  };
 
-const exclude = (files, filterArr) =>
-  filterArr
-    .map((p) =>
-      p
-        .replace('/', path.sep)
-        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace('*', '.+')
-        .replace('?', '.'),
-    )
-    .map((p) => new RegExp(p))
-    .reduce(
-      (files, regexp) => files.filter((file) => !regexp.test(file)),
-      files,
-    );
-
-const parseFile = (file) => {
-  const data = fs.readFileSync(path.resolve(file), 'utf8');
-  switch (common.fileExt(file)) {
-    case 'json':
-      return JSON.parse(data);
-    case 'yml':
-    case 'yaml':
-      return yaml.parse(data);
-    default:
-      return {};
-  }
-};
-
-const loadFiles = (files) => {
-  const result = [];
-  common
-    .iter(files)
-    .map((file) => {
-      if (fs.existsSync(file)) {
-        return file;
-      } else if (fs.existsSync(`${file}.js`)) {
-        return `${file}.js`;
-      } else if (fs.existsSync(`${file}.cjs`)) {
-        return `${file}.cjs`;
-      } else if (fs.existsSync(`${file}.mjs`)) {
-        return `${file}.mjs`;
-      } else {
-        console.error('File does not exist:', file);
+  let i = 0;
+  while (i < argv.length) {
+    const token = argv[i];
+    if (token === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (token.startsWith('--')) {
+      const eq = token.indexOf('=');
+      let raw = eq === -1 ? token.slice(2) : token.slice(2, eq);
+      const inline = eq === -1 ? undefined : token.slice(eq + 1);
+      let negated = false;
+      if (
+        raw.startsWith('no-') &&
+        options[spinalToCamel(raw.slice(3))]?.type === 'boolean'
+      ) {
+        negated = true;
+        raw = raw.slice(3);
+      }
+      const key = resolveKey(raw);
+      const opt = options[key];
+      if (!opt) {
+        console.error(`Unknown option: --${raw}`);
+        usage(schema.command);
         process.exit(1);
-        return '';
       }
-    })
-    .forEach((file) => {
-      if (fs.statSync(file).isDirectory()) {
-        const subfiles = fs.readdirSync(file).map((f) => path.join(file, f));
-        result.push(...loadFiles(subfiles));
-      } else if (['js', 'mjs', 'cjs'].includes(common.fileExt(file))) {
-        result.push(file);
+      if (opt.type === 'boolean') {
+        let boolVal = true;
+        if (negated) boolVal = false;
+        else if (inline !== undefined) boolVal = inline !== 'false';
+        values[key] = boolVal;
+        i += 1;
+        continue;
       }
-    });
-  return result;
-};
-
-const getConfig = (args) => {
-  const config = args.config ? parseFile(args.config) : {};
-
-  config.exclude = merge(config.exclude, args.exclude);
-  config.files = loadFiles(merge(config.files, args._));
-  config.files = exclude(config.files, config.exclude);
-
-  config.logLevel = args.logLevel || config.logLevel || 'default';
-  config.reporter = args.reporter || config.reporter || 'tap';
-  config.runTodo = args.runTodo || config.runTodo;
-  config.exitTimeout =
-    args.exitTimeout || config.exitTimeout || DEFAULT_EXIT_TIMEOUT;
-  return config;
-};
-
-const runNode = (config, cb) => {
-  if (config.logLevel === 'quiet') {
-    runner.removeReporter();
-  } else if (config.reporter.startsWith('tap')) {
-    runner.setReporter(
-      new metatests.reporters.TapReporter({
-        type:
-          config.reporter.split('-')[1] ||
-          (process.stdout.isTTY ? 'classic' : 'tap'),
-      }),
-    );
-  } else if (config.reporter === 'concise') {
-    runner.setReporter(new metatests.reporters.ConciseReporter());
+      const collected = [];
+      if (inline !== undefined) {
+        collected.push(inline);
+      } else {
+        i += 1;
+        while (i < argv.length && !argv[i].startsWith('-')) {
+          collected.push(argv[i]);
+          i += 1;
+          if (!opt.multiple) break;
+        }
+        if (collected.length === 0) {
+          console.error(`Option --${raw} requires a value`);
+          process.exit(1);
+        }
+      }
+      const cast = (v) => (opt.type === 'number' ? Number(v) : v);
+      if (opt.multiple) {
+        const prev = values[key] || [];
+        values[key] = [...prev, ...collected.map(cast)];
+      } else {
+        values[key] = cast(collected[0]);
+        if (collected.length > 1) {
+          positionals.push(...collected.slice(1));
+        }
+      }
+      if (inline !== undefined) i += 1;
+      continue;
+    }
+    if (token.startsWith('-') && token.length > 1 && !token.startsWith('--')) {
+      const chars = token.slice(1).split('');
+      for (let c = 0; c < chars.length; c++) {
+        const raw = chars[c];
+        const key = resolveKey(raw);
+        const opt = options[key];
+        if (!opt) {
+          console.error(`Unknown option: -${raw}`);
+          usage(schema.command);
+          process.exit(1);
+        }
+        if (opt.type === 'boolean') {
+          values[key] = true;
+          continue;
+        }
+        let value;
+        if (c < chars.length - 1) {
+          value = chars.slice(c + 1).join('');
+          c = chars.length;
+        } else {
+          i += 1;
+          if (i >= argv.length || argv[i].startsWith('-')) {
+            console.error(`Option -${raw} requires a value`);
+            process.exit(1);
+          }
+          value = argv[i];
+        }
+        values[key] = opt.type === 'number' ? Number(value) : value;
+      }
+      i += 1;
+      continue;
+    }
+    positionals.push(token);
+    i += 1;
   }
-  if (config.runTodo) runner.runTodo();
-  runner.on('finish', (hasFailures) => {
-    const msg = 'Tests finished. Waiting for process to finish.\n';
-    printIfLogComment(config, 'default', msg);
-    if (hasFailures) {
-      cb(1);
+
+  return { ...values, _: positionals };
+};
+
+const benchmarkOptions = {
+  command: 'benchmark',
+  aliases: { c: 'config', h: 'help' },
+  defaults: { report: false, resume: false },
+  options: {
+    config: { type: 'string' },
+    node: { type: 'string', multiple: true },
+    duration: { type: 'string' },
+    warmupMin: { type: 'string' },
+    warmupMax: { type: 'string' },
+    warmupStrategy: { type: 'string' },
+    repetitions: { type: 'number' },
+    sampleInterval: { type: 'string' },
+    cooldown: { type: 'string' },
+    order: { type: 'string' },
+    seed: { type: 'number' },
+    mode: { type: 'string' },
+    concurrency: { type: 'number' },
+    timeout: { type: 'string' },
+    output: { type: 'string' },
+    metricsProfile: { type: 'string' },
+    report: { type: 'boolean' },
+    resume: { type: 'boolean' },
+    resultDir: { type: 'string' },
+    compareWith: { type: 'string' },
+    help: { type: 'boolean' },
+  },
+};
+
+const reportOptions = {
+  command: 'report',
+  aliases: { h: 'help' },
+  options: {
+    output: { type: 'string' },
+    compareWith: { type: 'string' },
+    help: { type: 'boolean' },
+  },
+};
+
+const runBenchmarkCommand = async (args) => {
+  try {
+    const suitePath = path.resolve(args.suite);
+    const config = loadBenchmarkConfig({
+      config: args.config,
+      args,
+      baseDir: args.config
+        ? path.dirname(path.resolve(args.config))
+        : path.dirname(suitePath),
+    });
+    const suite = loadSuite(suitePath);
+    console.log(
+      `Running isolated benchmark suite "${suite.name}" ` +
+        `(${config.nodes.length} runtime(s), ` +
+        `${config.repetitions} repetition(s), ` +
+        `duration ${config.duration}ms, order ${config.order})`,
+    );
+    const result = await runBenchmark({
+      config,
+      suite,
+      report: Boolean(args.report),
+      previous: args.compareWith || null,
+    });
+    console.log(
+      `Benchmark ${result.status}: ` +
+        `${result.stats.completed}/${result.stats.planned} completed, ` +
+        `${result.stats.failed} failed, ` +
+        `max concurrent workers=${result.stats.maxActiveWorkers}`,
+    );
+    console.log(`Results: ${result.store.root}`);
+    if (result.reportPath) console.log(`Report: ${result.reportPath}`);
+    process.exitCode = result.exitCode;
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error('Configuration error:', err.message);
+    } else {
+      console.error(err);
+    }
+    process.exitCode = 1;
+  }
+};
+
+const runReportCommand = async (args) => {
+  try {
+    const resultDir = path.resolve(args.resultDirectory);
+    const result = await renderReport(resultDir, {
+      previous: args.compareWith || null,
+      output: args.output ? path.resolve(args.output) : undefined,
+    });
+    console.log(`Report written to ${result.reportPath}`);
+  } catch (err) {
+    console.error(err.message || err);
+    process.exitCode = 1;
+  }
+};
+
+const main = () => {
+  const argv = process.argv.slice(2);
+  const first = argv[0];
+
+  if (!first || first === 'help' || first === '--help' || first === '-h') {
+    usage(argv[1]);
+    return;
+  }
+
+  if (!COMMANDS.has(first)) {
+    console.error(
+      `Unknown command "${first}". Unit tests should use node --test.\n`,
+    );
+    usage();
+    process.exit(1);
+  }
+
+  const command = first;
+  const rest = argv.slice(1);
+  if (command === 'benchmark') {
+    const args = parseArgv(rest, benchmarkOptions);
+    if (args.help) {
+      usage('benchmark');
       return;
     }
-    setTimeout(() => {
-      const msg = `Process didn't finish within timeout (${
-        config.exitTimeout * 5000
-      }), exiting.`;
-      printIfLog(config, 'default', msg);
-      cb(1);
-    }, config.exitTimeout * 5000).unref();
-  });
-  const msg = `\nNode ${process.version} (v8 ${process.versions.v8}):`;
-  printIfLog(config, 'default', msg);
-  merge(config.files, config.nodeOnly).forEach((name) => {
-    const file = path.isAbsolute(name) ? name : path.join(process.cwd(), name);
-    if (file.endsWith('mjs')) {
-      if (supportsESM) {
-        import(`file://${file}`);
-      } else {
-        console.warn(
-          `Warning: ignoring '${file}', current Node.js version doesn't ` +
-            'support dynamic import',
-        );
-      }
-    } else {
-      require(file);
+    args.suite = args._[0];
+    if (!args.suite) {
+      console.error('Missing suite argument\n');
+      usage('benchmark');
+      process.exit(1);
     }
-  });
-};
-
-const runTests = (args) => {
-  const config = getConfig(args);
-
-  const onExit = (code) => {
-    printIfLogComment(config, 'default', 'Metatests finished with code', code);
-    process.exit(code);
-  };
-
-  const msg = `Metatests final config:\n${JSON.stringify(config, null, 2)}\n`;
-  printIfLogComment(config, 'debug', msg);
-  if (!config.files.length) {
-    console.error('No test files were specified\n');
-    yargs.showHelp();
-    onExit(1);
+    runBenchmarkCommand(args);
+    return;
   }
-
-  runNode(config, onExit);
-};
-
-const handleBenchTarget = (args) => {
-  const res = require(path.join(process.cwd(), args.file));
-  let target = args.target ? common.getByPath(res, args.target) : res;
-  if (!Array.isArray(target)) {
-    if (target && typeof target === 'object') target = Object.values(target);
-    else if (typeof target === 'function') target = [target];
-  }
-  if (!target) {
-    console.error(`File doesn't export correct target`);
-    yargs.showHelp();
-    process.exit(1);
-  }
-  return target;
-};
-
-const runSpeed = (args) => {
-  const target = handleBenchTarget(args);
-  if (!target) return;
-  metatests.speed(args.caption, args.count, target);
-};
-
-function measureTarget(target, args) {
-  const options = {
-    defaultCount: args.count,
-    runs: args.runs,
-    preflight: args.preflight,
-    preflightCount: args.preflightCount,
-    listener: {
-      cycle: (name, r) => {
-        let out;
-        if (args.csv) {
-          out = resultToCsv(r);
-        } else if (args.verbose) {
-          let args = r.args && r.args.map(util.inspect).join(' ');
-          if (args) args = `\targs=${args}`;
-          const ops = roundTo(r.count / (r.time / NS_PER_SEC), 2);
-          out = `${name}\tn=${r.count}${args}:\t\t${r.time}ns, ${ops}ops/s`;
-        }
-        if (out) console.log(out);
-      },
-      done: (caseName, caseConf, results) => {
-        if (args.csv) return;
-        const agg = aggregateResults(results)[0];
-        const name = agg.name.padEnd(15, ' ');
-        const ops = `${roundTo(agg.ops, 2)} ops/s `;
-        const rme = `±${roundTo(agg.stats.relativeMarginOfError, 2)}%`;
-        console.log(name + ops + rme);
-      },
-    },
-  };
-  if (args.csv) {
-    console.log(
-      ['name', 'configuration', 'rate', 'time'].map(JSON.stringify).join(', '),
-    );
-  }
-  return metatests.measure(target, options);
-}
-
-const runMeasure = (args) => {
-  if ((args.new && !args.old) || (args.old && !args.new)) {
-    console.error('Measure --old --new must always be used together.');
-    process.exit(1);
-  }
-  if (args.new && args.old) {
-    let res = require(path.join(process.cwd(), args.file));
-    if (args.target) res = common.getByPath(res, args.target);
-    const oldTarget = common.getByPath(res, args.old);
-    const oldCases = Array.isArray(oldTarget)
-      ? oldTarget
-      : [{ name: args.name, fn: oldTarget }];
-    const newTarget = common.getByPath(res, args.new);
-    const newCases = Array.isArray(newTarget)
-      ? newTarget
-      : [{ name: args.name, fn: newTarget }];
-
-    console.log('Measuring old target');
-    const oldResults = measureTarget(oldCases, args);
-    console.log('Measuring new target');
-    const newResults = measureTarget(newCases, args);
-
-    const r = spawn('Rscript', [COMPARE_R_PATH], {
-      stdio: ['pipe', 'inherit', 'inherit'],
-    });
-    console.log();
-    r.stdin.write(makeTotalResults(oldResults, newResults));
-    r.stdin.end();
-  } else {
-    const target = handleBenchTarget(args);
-    if (!target) return;
-    measureTarget(target, args);
+  if (command === 'report') {
+    const args = parseArgv(rest, reportOptions);
+    if (args.help) {
+      usage('report');
+      return;
+    }
+    args.resultDirectory = args._[0];
+    if (!args.resultDirectory) {
+      console.error('Missing result-directory argument\n');
+      usage('report');
+      process.exit(1);
+    }
+    runReportCommand(args);
   }
 };
 
-yargs
-  .parserConfiguration({
-    'duplicate-arguments-array': false,
-  })
-  .command(
-    '*',
-    'tests',
-    (y) => {
-      y.usage('$0 [options] file.js [file.js...]')
-        .usage('$0 [options] --config config.json')
-        .option('exclude', {
-          global: false,
-          array: true,
-          type: 'string',
-          describe: 'Exclude tests patterns',
-        })
-        .option('reporter', {
-          global: false,
-          type: 'string',
-          describe: 'Reporter name',
-        })
-        .option('log-level', {
-          global: false,
-          choices: Object.keys(logLevels),
-          type: 'string',
-          describe: 'Log level',
-        })
-        .option('run-todo', {
-          global: false,
-          type: 'boolean',
-          describe: 'Run todo tests',
-        })
-        .option('exit-timeout', {
-          global: false,
-          type: 'number',
-          describe: 'Seconds to wait after tests finished',
-        })
-        .option('config', {
-          global: false,
-          alias: 'c',
-          type: 'string',
-          describe: 'Path to config file',
-        })
-        // This has to be a subcommand in order to have its help
-        // usage printed by yargs.
-        .command(
-          'speed [options] <file>',
-          'Perform simple benchmarking. The file should either export a ' +
-            'case/function, an array of cases/functions or an object with ' +
-            'properties. --target option can be used to get nested paths ' +
-            'from exported object',
-          (y) =>
-            y
-              .example(
-                '$0 speed bench.js',
-                'Run simple benchmarks for every function exported from ' +
-                  '"bench.js"',
-              )
-              .example(
-                '$0 speed -n 1e7 bench.js',
-                'Run simple benchmarks with custom run count for every ' +
-                  'function exported from "bench.js"',
-              )
-              .option('caption', {
-                type: 'string',
-                describe: 'Caption of the speed test',
-                default: 'Speed test',
-              })
-              .option('count', {
-                alias: 'n',
-                type: 'number',
-                describe: 'Number of runs',
-                default: 1e7,
-              })
-              .option('target', {
-                alias: 't',
-                type: 'string',
-                describe: 'Name of exported property to use for speed test',
-              }),
-          runSpeed,
-        )
-        .command(
-          'measure [options] <file>',
-          'Perform comprehensive benchmarks with extensive customization. ' +
-            'The file should either export a case/function, an array of ' +
-            'cases/functions or an object with properties. --target option ' +
-            'can be used to get nested paths from exported object. ' +
-            'Two implementations can be compared with the use of ' +
-            '--new and --old options',
-          (y) =>
-            y
-              .example(
-                '$0 measure --csv bench.js',
-                'Run benchmarks for all exported functions from "bench.js" ' +
-                  'file and output them in csv format',
-              )
-              .example(
-                '$0 measure --csv --preflight 5 --runs 20 -n 1e7 bench.js',
-                'Run benchmarks for all exported functions from "bench.js" ' +
-                  'file using custom options and output them in csv format',
-              )
-              .example(
-                '$0 measure --old oldImpl --new newImpl --name compare ' +
-                  'bench.js',
-                'Compare performance of "oldImpl" function to "newImpl" one ' +
-                  'exported from "bench.js" file',
-              )
-              .example(
-                '$0 measure --old oldImpl --new newImpl --name ' +
-                  'compare --target nested.props bench.js',
-                'Compare performance of "nested.props.oldImpl" function to ' +
-                  '"nested.props.newImpl" one exported from "bench.js" file',
-              )
-              .option('aggregate', {
-                alias: 'agg',
-                type: 'boolean',
-                conflicts: ['csv'],
-                describe:
-                  'Aggregate multiple results with the same name. ' +
-                  'True by default and incompatible with --csv',
-              })
-              .option('count', {
-                alias: 'n',
-                type: 'number',
-                describe: 'Default number of function runs',
-                default: 1e6,
-              })
-              .option('runs', {
-                alias: 'r',
-                type: 'number',
-                describe: 'Number of runs of each case',
-                default: 20,
-              })
-              .option('csv', {
-                type: 'boolean',
-                describe: 'Output results as CSV',
-              })
-              .option('preflight', {
-                alias: 'p',
-                type: 'number',
-                describe: 'Number of preflight runs of each case',
-                default: 10,
-              })
-              .option('preflightCount', {
-                alias: 'pc',
-                type: 'number',
-                describe: 'Number of preflight function runs',
-                default: 1e7,
-              })
-              .option('target', {
-                alias: 't',
-                type: 'string',
-                describe: 'Path of exported property to use for speed test',
-              })
-              .option('name', {
-                type: 'string',
-                describe:
-                  'Name to use for test function if --new --old is used',
-                default: 'bench',
-              })
-              .option('new', {
-                type: 'string',
-                describe:
-                  'Path of exported property to use as new in comparison. ' +
-                  'Must always be used with --old.',
-              })
-              .option('old', {
-                type: 'string',
-                describe:
-                  'Path of exported property to use as old in comparison. ' +
-                  'Must always be used with --new.',
-              })
-              .option('verbose', {
-                alias: 'v',
-                type: 'boolean',
-                describe: 'Output every result during the benchmark run',
-                default: false,
-              }),
-          runMeasure,
-        );
-    },
-    runTests,
-  )
-  .help()
-  .alias('help', 'h').argv;
+main();
